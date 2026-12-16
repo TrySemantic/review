@@ -1,0 +1,53 @@
+name: Semantic Review
+description: Run a Semantic review and publish the check run and review link.
+
+outputs:
+  artifact-id:
+    description: GitHub Actions artifact ID for the encrypted review bundle.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  check-run-id:
+    description: GitHub check run ID created for this review.
+    value: ${{ steps.publish.outputs.check-run-id }}
+  review-url:
+    description: Semantic interactive review URL.
+    value: ${{ steps.publish.outputs.review-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Semantic review
+      id: review
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ -z "${SEMANTIC_SESSION_FILE:-}" || -z "${SEMANTIC_RUNTIME_DIR:-}" ]]; then
+          echo "Semantic session is not configured. Run TrySemantic/setup before TrySemantic/review." >&2
+          exit 1
+        fi
+        node "${SEMANTIC_RUNTIME_DIR}/packages/control-plane/dist/action/cli.js" review \
+          --session-file "$SEMANTIC_SESSION_FILE" \
+          --repo-dir "$GITHUB_WORKSPACE" \
+          --output-dir "$RUNNER_TEMP/semantic-review"
+
+    - name: Upload encrypted review artifact
+      id: upload
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ steps.review.outputs.artifact-name }}
+        path: ${{ steps.review.outputs.bundle-path }}
+        if-no-files-found: error
+        retention-days: ${{ env.SEMANTIC_ARTIFACT_RETENTION_DAYS }}
+        compression-level: 0
+
+    - name: Publish Semantic Check Run and PR review link
+      id: publish
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+      run: |
+        set -euo pipefail
+        node "${SEMANTIC_RUNTIME_DIR}/packages/control-plane/dist/action/cli.js" publish \
+          --session-file "$SEMANTIC_SESSION_FILE" \
+          --metadata "$RUNNER_TEMP/semantic-review/check-run-meta.json" \
+          --artifact-id "$ARTIFACT_ID"
