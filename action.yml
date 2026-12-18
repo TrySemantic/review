@@ -17,6 +17,7 @@ runs:
   steps:
     - name: Run Semantic review
       id: review
+      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -30,6 +31,7 @@ runs:
           --output-dir "$RUNNER_TEMP/semantic-review"
 
     - name: Upload encrypted review artifact
+      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
       id: upload
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
@@ -40,6 +42,7 @@ runs:
         compression-level: 0
 
     - name: Publish Semantic Check Run and PR review link
+      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
       id: publish
       shell: bash
       env:

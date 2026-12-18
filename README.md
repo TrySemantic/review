@@ -16,7 +16,7 @@ name: Semantic
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -30,28 +30,43 @@ concurrency:
 
 jobs:
   review:
+    if: "${{ !contains(github.event.pull_request.body || '', '- [ ] Enable Semantic reviews for this PR') }}"
     runs-on: ubuntu-latest
     steps:
-      - uses: TrySemantic/setup@v1
+      - id: semantic_setup
+        uses: TrySemantic/setup@v1
         with:
           tier: balanced
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: steps.semantic_setup.outputs.review_enabled != 'false'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
+      - if: steps.semantic_setup.outputs.review_enabled != 'false'
+        uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
         with:
           mode: block
           allow_github_artifacts: true
           allowlist: |
             openrouter.ai
 
-      - uses: TrySemantic/review@v1
+      - if: steps.semantic_setup.outputs.review_enabled != 'false'
+        uses: TrySemantic/review@v1
 ```
 
 The workflow needs `id-token: write` for OIDC, `contents: read` for checkout, `checks: write` to publish the check run, and `pull-requests: write` to add the review link to the PR description.
+
+## Choosing which pull requests get reviewed
+
+Add this line to your pull request template:
+
+```markdown
+- [x] Enable Semantic reviews for this PR
+```
+
+An unchecked box (`- [ ] Enable Semantic reviews for this PR`) disables Semantic for that PR, and the workflow job is skipped before setup charges credits. If the line is missing, reviews stay enabled for existing repositories. Editing a PR description to move the checkbox from unchecked to checked starts a review for the current snapshot if that snapshot has not been reviewed yet. Editing the description while reviews stay enabled does not start another review.
 
 ## Inputs and behavior
 
