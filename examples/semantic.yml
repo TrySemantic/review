@@ -11,43 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  setup:
-    if: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      checks: read
-      id-token: write
-    outputs:
-      review_enabled: ${{ steps.semantic_setup.outputs.review_enabled }}
-      session_b64: ${{ steps.semantic_setup.outputs.session_b64 }}
-      retention_days: ${{ steps.semantic_setup.outputs.retention_days }}
-    steps:
-      - id: semantic_setup
-        uses: TrySemantic/setup@4281fa791ad313ce252ced9a15d79f83ebc50f75
-        with:
-          tier: balanced
-
   review:
-    needs: setup
-    if: "${{ needs.setup.outputs.review_enabled == 'true' }}"
+    if: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+      checks: read
+      id-token: write
     outputs:
       artifact_id: ${{ steps.semantic_review.outputs.artifact_id }}
       metadata_artifact_id: ${{ steps.semantic_review.outputs.metadata_artifact_id }}
-    env:
-      SEMANTIC_SESSION_B64: ${{ needs.setup.outputs.session_b64 }}
-      SEMANTIC_ARTIFACT_RETENTION_DAYS: ${{ needs.setup.outputs.retention_days }}
     steps:
+      - id: semantic_setup
+        uses: TrySemantic/setup@42daca3eb231fb881fc9b187d7b01eed9c998ff0
+        with:
+          tier: balanced
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: "${{ steps.semantic_setup.outputs.review_enabled == 'true' }}"
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
+        if: "${{ steps.semantic_setup.outputs.review_enabled == 'true' }}"
         with:
           mode: block
           allow_github_artifacts: true
@@ -58,11 +46,12 @@ jobs:
             release-assets.githubusercontent.com
 
       - id: semantic_review
+        if: "${{ steps.semantic_setup.outputs.review_enabled == 'true' }}"
         uses: TrySemantic/review@v1
 
   publish:
-    needs: [setup, review]
-    if: "${{ needs.setup.outputs.review_enabled == 'true' && needs.review.outputs.artifact_id != '' && needs.review.outputs.metadata_artifact_id != '' }}"
+    needs: review
+    if: "${{ needs.review.result == 'success' && needs.review.outputs.artifact_id != '' && needs.review.outputs.metadata_artifact_id != '' }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -79,7 +68,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Publish Semantic check run and PR link
-        uses: TrySemantic/setup/publish@4281fa791ad313ce252ced9a15d79f83ebc50f75
+        uses: TrySemantic/setup/publish@42daca3eb231fb881fc9b187d7b01eed9c998ff0
         with:
           metadata-path: ${{ runner.temp }}/semantic-metadata/check-run-meta.json
           artifact-id: ${{ needs.review.outputs.artifact_id }}
