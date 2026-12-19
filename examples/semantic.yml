@@ -4,39 +4,82 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
 
-permissions:
-  contents: read
-  checks: write
-  pull-requests: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: semantic-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  review:
-    if: "${{ !contains(github.event.pull_request.body || '', '- [ ] Enable Semantic reviews for this PR') }}"
+  setup:
+    if: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      checks: read
+      id-token: write
+    outputs:
+      review_enabled: ${{ steps.semantic_setup.outputs.review_enabled }}
+      session_b64: ${{ steps.semantic_setup.outputs.session_b64 }}
+      retention_days: ${{ steps.semantic_setup.outputs.retention_days }}
     steps:
       - id: semantic_setup
-        uses: TrySemantic/setup@v1
+        uses: TrySemantic/setup@4281fa791ad313ce252ced9a15d79f83ebc50f75
         with:
           tier: balanced
 
-      - if: steps.semantic_setup.outputs.review_enabled != 'false'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+  review:
+    needs: setup
+    if: "${{ needs.setup.outputs.review_enabled == 'true' }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.semantic_review.outputs.artifact_id }}
+      metadata_artifact_id: ${{ steps.semantic_review.outputs.metadata_artifact_id }}
+    env:
+      SEMANTIC_SESSION_B64: ${{ needs.setup.outputs.session_b64 }}
+      SEMANTIC_ARTIFACT_RETENTION_DAYS: ${{ needs.setup.outputs.retention_days }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - if: steps.semantic_setup.outputs.review_enabled != 'false'
-        uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
+      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
         with:
           mode: block
           allow_github_artifacts: true
           allowlist: |
             openrouter.ai
+            github.com
+            objects.githubusercontent.com
+            release-assets.githubusercontent.com
 
-      - if: steps.semantic_setup.outputs.review_enabled != 'false'
+      - id: semantic_review
         uses: TrySemantic/review@v1
+
+  publish:
+    needs: [setup, review]
+    if: "${{ needs.setup.outputs.review_enabled == 'true' && needs.review.outputs.artifact_id != '' && needs.review.outputs.metadata_artifact_id != '' }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Download unpublished review metadata
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.review.outputs.metadata_artifact_id }}
+          path: ${{ runner.temp }}/semantic-metadata
+          merge-multiple: true
+          github-token: ${{ github.token }}
+
+      - name: Publish Semantic check run and PR link
+        uses: TrySemantic/setup/publish@4281fa791ad313ce252ced9a15d79f83ebc50f75
+        with:
+          metadata-path: ${{ runner.temp }}/semantic-metadata/check-run-meta.json
+          artifact-id: ${{ needs.review.outputs.artifact_id }}

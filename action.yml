@@ -1,37 +1,71 @@
 name: Semantic Review
-description: Run a Semantic review and publish the check run and review link.
+description: Run a read-only Semantic review and upload its encrypted bundle and metadata.
 
 outputs:
-  artifact-id:
+  artifact_id:
     description: GitHub Actions artifact ID for the encrypted review bundle.
-    value: ${{ steps.upload.outputs.artifact-id }}
-  check-run-id:
-    description: GitHub check run ID created for this review.
-    value: ${{ steps.publish.outputs.check-run-id }}
-  review-url:
-    description: Semantic interactive review URL.
-    value: ${{ steps.publish.outputs.review-url }}
+    value: ${{ steps.upload.outputs['artifact-id'] }}
+  metadata_artifact_id:
+    description: GitHub Actions artifact ID for the unpublished review metadata.
+    value: ${{ steps.upload_metadata.outputs['artifact-id'] }}
 
 runs:
   using: composite
   steps:
-    - name: Run Semantic review
-      id: review
-      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
+    - name: Prepare Semantic session and runtime
       shell: bash
       run: |
         set -euo pipefail
-        if [[ -z "${SEMANTIC_SESSION_FILE:-}" || -z "${SEMANTIC_RUNTIME_DIR:-}" ]]; then
+        if [[ -z "${SEMANTIC_SESSION_B64:-}" ]]; then
           echo "Semantic session is not configured. Run TrySemantic/setup before TrySemantic/review." >&2
           exit 1
         fi
+        if [[ ! "${SEMANTIC_ARTIFACT_RETENTION_DAYS:-}" =~ ^[0-9]+$ ]]; then
+          echo "Semantic artifact retention days must be an integer from 1 to 90." >&2
+          exit 1
+        fi
+        if (( 10#${SEMANTIC_ARTIFACT_RETENTION_DAYS} < 1 || 10#${SEMANTIC_ARTIFACT_RETENTION_DAYS} > 90 )); then
+          echo "Semantic artifact retention days must be an integer from 1 to 90." >&2
+          exit 1
+        fi
+        RUNTIME_URL="https://github.com/TrySemantic/review/releases/download/runtime-v1/semantic-runtime-50435940746.tar.gz"
+        RUNTIME_SHA256="5e8b5b76e345a1d420eebbeb48c3454ab909ee70891042d61cd9ae1630c3d858"
+        if [[ -z "$RUNTIME_URL" || -z "$RUNTIME_SHA256" || "$RUNTIME_URL" == *"__RUNTIME_"* ]]; then
+          echo "Semantic runtime metadata has not been published for this review action." >&2
+          exit 1
+        fi
+        DOWNLOAD_DIR="$RUNNER_TEMP/semantic-runtime-download"
+        rm -rf "$DOWNLOAD_DIR" "$RUNNER_TEMP/semantic-runtime"
+        mkdir -p "$DOWNLOAD_DIR" "$RUNNER_TEMP/semantic-runtime" "$RUNNER_TEMP/semantic"
+        curl -fsSL --retry 5 --retry-delay 3 -o "$DOWNLOAD_DIR/runtime.tar.gz" "$RUNTIME_URL"
+        printf '%s  %s\n' "$RUNTIME_SHA256" "$DOWNLOAD_DIR/runtime.tar.gz" | sha256sum -c -
+        RUNTIME_DIR="$RUNNER_TEMP/semantic-runtime"
+        tar -xzf "$DOWNLOAD_DIR/runtime.tar.gz" -C "$RUNTIME_DIR"
+        SESSION_FILE="$RUNNER_TEMP/semantic/session.json"
+        (umask 077 && printf '%s' "$SEMANTIC_SESSION_B64" | base64 --decode > "$SESSION_FILE")
+        chmod 600 "$SESSION_FILE"
+        printf 'SEMANTIC_SESSION_FILE=%s\nSEMANTIC_RUNTIME_DIR=%s\n' \
+          "$SESSION_FILE" "$RUNTIME_DIR" >> "$GITHUB_ENV"
+        printf '%s\n' \
+          "$RUNTIME_DIR/bin" \
+          "$RUNTIME_DIR/node_modules/.bin" \
+          "$RUNTIME_DIR/packages/shared/node_modules/.bin" \
+          "$RUNTIME_DIR/packages/indexer/node_modules/.bin" \
+          "$RUNTIME_DIR/packages/review-engine/node_modules/.bin" \
+          "$RUNTIME_DIR/packages/control-plane/node_modules/.bin" \
+          >> "$GITHUB_PATH"
+
+    - name: Run Semantic review
+      id: review
+      shell: bash
+      run: |
+        set -euo pipefail
         node "${SEMANTIC_RUNTIME_DIR}/packages/control-plane/dist/action/cli.js" review \
           --session-file "$SEMANTIC_SESSION_FILE" \
           --repo-dir "$GITHUB_WORKSPACE" \
           --output-dir "$RUNNER_TEMP/semantic-review"
 
     - name: Upload encrypted review artifact
-      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
       id: upload
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
@@ -41,16 +75,12 @@ runs:
         retention-days: ${{ env.SEMANTIC_ARTIFACT_RETENTION_DAYS }}
         compression-level: 0
 
-    - name: Publish Semantic Check Run and PR review link
-      if: env.SEMANTIC_REVIEW_SKIPPED != 'true'
-      id: publish
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-        ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-      run: |
-        set -euo pipefail
-        node "${SEMANTIC_RUNTIME_DIR}/packages/control-plane/dist/action/cli.js" publish \
-          --session-file "$SEMANTIC_SESSION_FILE" \
-          --metadata "$RUNNER_TEMP/semantic-review/check-run-meta.json" \
-          --artifact-id "$ARTIFACT_ID"
+    - name: Upload review metadata
+      id: upload_metadata
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: semantic-review-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.review.outputs.metadata-path }}
+        if-no-files-found: error
+        retention-days: ${{ env.SEMANTIC_ARTIFACT_RETENTION_DAYS }}
+        compression-level: 0
