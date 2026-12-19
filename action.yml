@@ -16,8 +16,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if [[ -z "${SEMANTIC_SESSION_FILE:-}" || ! -f "$SEMANTIC_SESSION_FILE" ]]; then
-          echo "Semantic session is not configured. Run TrySemantic/setup before TrySemantic/review." >&2
+        if [[ -z "${SEMANTIC_SESSION_KEY:-}" ]]; then
+          echo "Semantic session key is not configured. Run the pinned setup job before TrySemantic/review." >&2
+          exit 1
+        fi
+        ENCRYPTED_SESSION_FILE="$RUNNER_TEMP/semantic-session/session.json.enc"
+        if [[ ! -f "$ENCRYPTED_SESSION_FILE" ]]; then
+          echo "Encrypted Semantic session is not configured. Run the pinned setup job before TrySemantic/review." >&2
           exit 1
         fi
         if [[ ! "${SEMANTIC_ARTIFACT_RETENTION_DAYS:-}" =~ ^[0-9]+$ ]]; then
@@ -28,8 +33,8 @@ runs:
           echo "Semantic artifact retention days must be an integer from 1 to 90." >&2
           exit 1
         fi
-        RUNTIME_URL="https://github.com/TrySemantic/review/releases/download/runtime-v1/semantic-runtime-50437571031.tar.gz"
-        RUNTIME_SHA256="2c31322540628afd49c3f1208e76b9decb5554007c05b9fafd0f71f636272dfc"
+        RUNTIME_URL="https://github.com/TrySemantic/review/releases/download/runtime-v1/semantic-runtime-50462854027.tar.gz"
+        RUNTIME_SHA256="c1ecaed96b543c6689495a7c458fdbe5a7bce761f7dd5dbafd2b8a7e8abc6f51"
         if [[ -z "$RUNTIME_URL" || -z "$RUNTIME_SHA256" || "$RUNTIME_URL" == *"__RUNTIME_"* ]]; then
           echo "Semantic runtime metadata has not been published for this review action." >&2
           exit 1
@@ -57,7 +62,8 @@ runs:
       run: |
         set -euo pipefail
         node "${SEMANTIC_RUNTIME_DIR}/packages/control-plane/dist/action/cli.js" review \
-          --session-file "$SEMANTIC_SESSION_FILE" \
+          --encrypted-session "$RUNNER_TEMP/semantic-session/session.json.enc" \
+          --session-file "$RUNNER_TEMP/semantic/session.json" \
           --repo-dir "$GITHUB_WORKSPACE" \
           --output-dir "$RUNNER_TEMP/semantic-review"
 
