@@ -1,95 +1,64 @@
+# semantic-review-workflow-version: 3
 name: Semantic
+run-name: "Semantic PR #${{ github.event.inputs.pr_number || github.event.pull_request.number || github.ref }}"
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review.
+        required: true
+        type: string
+      head_repo:
+        description: Internal head repository full name for fork checks.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
 concurrency:
-  group: semantic-${{ github.event.pull_request.number || github.ref }}
+  group: semantic-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  setup:
-    if: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      id-token: write
-    outputs:
-      review_enabled: ${{ steps.semantic_setup.outputs.review_enabled }}
-      retention_days: ${{ steps.semantic_setup.outputs.retention_days }}
-      session_key: ${{ steps.semantic_setup.outputs.session_key }}
-      session_artifact_id: ${{ steps.semantic_setup.outputs.session_artifact_id }}
-    steps:
-      - id: semantic_setup
-        uses: TrySemantic/setup@a7b605970288be74021a5872c302ce350dd4c47e
-        with:
-          tier: balanced
-
-  review:
-    needs: setup
-    if: "${{ needs.setup.result == 'success' && needs.setup.outputs.review_enabled == 'true' }}"
+  semantic:
+    if: "${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: read
-      checks: read
       actions: read
-    env:
-      SEMANTIC_ARTIFACT_RETENTION_DAYS: ${{ needs.setup.outputs.retention_days }}
-      SEMANTIC_SESSION_KEY: ${{ needs.setup.outputs.session_key }}
-    outputs:
-      artifact_id: ${{ steps.semantic_review.outputs.artifact_id }}
-      metadata_artifact_id: ${{ steps.semantic_review.outputs.metadata_artifact_id }}
+      checks: write
+      contents: read
+      id-token: write
+      pull-requests: write
     steps:
-      - name: Download encrypted Semantic session
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check out pull request
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          artifact-ids: ${{ needs.setup.outputs.session_artifact_id }}
-          path: ${{ runner.temp }}/semantic-session
-          merge-multiple: true
-          github-token: ${{ github.token }}
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+          ref: ${{ github.event.inputs.pr_number != '' && format('refs/pull/{0}/merge', github.event.inputs.pr_number) || '' }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
+      - name: Fence outbound network access
+        uses: openai/fence@5535fc9f7c81384d308ffe32b83501f1d3d29b5c # v0.17.0
         with:
           mode: block
           allow_github_artifacts: true
           allowlist: |
-            openrouter.ai
+            trysemantic.dev
+            api.github.com
             github.com
+            codeload.github.com
+            pipelines.actions.githubusercontent.com
             objects.githubusercontent.com
             release-assets.githubusercontent.com
+            nodejs.org
+            *.nodejs.org
 
-      - id: semantic_review
+      - name: Run Semantic review
         uses: TrySemantic/review@v1
-
-  publish:
-    needs: [setup, review]
-    if: "${{ needs.setup.outputs.review_enabled == 'true' && needs.review.result == 'success' && needs.review.outputs.artifact_id != '' && needs.review.outputs.metadata_artifact_id != '' }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      checks: write
-      pull-requests: write
-    steps:
-      - name: Download unpublished review metadata
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          artifact-ids: ${{ needs.review.outputs.metadata_artifact_id }}
-          path: ${{ runner.temp }}/semantic-metadata
-          merge-multiple: true
-          github-token: ${{ github.token }}
-
-      - name: Publish Semantic check run and PR link
-        uses: TrySemantic/setup/publish@a7b605970288be74021a5872c302ce350dd4c47e
-        with:
-          metadata-path: ${{ runner.temp }}/semantic-metadata/check-run-meta.json
-          artifact-id: ${{ needs.review.outputs.artifact_id }}
+          tier: fast
